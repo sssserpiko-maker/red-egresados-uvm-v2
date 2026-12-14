@@ -1,0 +1,8 @@
+{
+  "appId": "com.redegresadosuvm.app",
+  "appName": "Red Egresados UVM",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}

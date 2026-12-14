@@ -1,0 +1,210 @@
+rules_version = '2';
+
+// Reglas de seguridad de Cloud Firestore para Red Egresados UVM.
+// Todo lo que no se permite aquí explícitamente queda denegado.
+// Publicar con: npm run deploy:reglas   (o pegar en Consola → Firestore → Reglas)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Utilidades ----------
+    function autenticado() { return request.auth != null; }
+    function esYo(uid) { return autenticado() && request.auth.uid == uid; }
+    function rutaUsuario(uid) { return /databases/$(database)/documents/usuarios/$(uid); }
+    function miUsuario() { return get(rutaUsuario(request.auth.uid)).data; }
+    function miRol() { return miUsuario().rol; }
+    function datos() { return request.resource.data; }
+    function soloCambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
+    }
+    function texto(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function urlOpcional(v) { return v == null || (v is string && v.size() <= 500 && v.matches('^https://.+')); }
+    function enteroOpcional(v) { return v == null || (v is int && v >= 0); }
+
+    // CAMBIAR si el dominio institucional es otro (debe coincidir con VITE_DOMINIO_INSTITUCIONAL)
+    function correoInstitucional() {
+      return request.auth.token.email.lower().matches('.*@uvm[.]edu[.]mx$');
+    }
+
+    // ---------- Usuarios (perfil de egresado o de empresa) ----------
+    function egresadoValido(d) {
+      return d.keys().hasOnly(['rol', 'nombre', 'apellidos', 'creadoEn', 'matricula', 'carrera', 'campus',
+                               'generacion', 'titular', 'acercaDe', 'ubicacion', 'fotoUrl', 'cvUrl',
+                               'buscandoEmpleo', 'habilidades'])
+        && texto(d.matricula, 4, 20) && texto(d.carrera, 2, 100) && texto(d.campus, 2, 60)
+        && d.generacion is int && d.generacion >= 1960 && d.generacion <= 2100
+        && texto(d.titular, 0, 120) && texto(d.acercaDe, 0, 2000) && texto(d.ubicacion, 0, 100)
+        && urlOpcional(d.fotoUrl) && urlOpcional(d.cvUrl)
+        && d.buscandoEmpleo is bool && d.habilidades is list && d.habilidades.size() <= 30;
+    }
+
+    function empresaValida(d) {
+      return d.keys().hasOnly(['rol', 'nombre', 'apellidos', 'creadoEn', 'nombreEmpresa', 'sector',
+                               'descripcion', 'sitioWeb', 'logoUrl'])
+        && texto(d.nombreEmpresa, 2, 100) && texto(d.sector, 0, 80) && texto(d.descripcion, 0, 2000)
+        && urlOpcional(d.sitioWeb) && urlOpcional(d.logoUrl);
+    }
+
+    function usuarioValido(d) {
+      return texto(d.nombre, 2, 60) && texto(d.apellidos, 0, 80)
+        && ((d.rol == 'EGRESADO' && egresadoValido(d)) || (d.rol == 'EMPRESA' && empresaValida(d)));
+    }
+
+    match /usuarios/{uid} {
+      allow read: if autenticado();
+
+      // Un egresado necesita correo institucional y una matrícula reservada en la misma operación
+      allow create: if esYo(uid) && usuarioValido(datos()) && datos().creadoEn == request.time
+        && (datos().rol == 'EMPRESA'
+            || (correoInstitucional()
+                && getAfter(/databases/$(database)/documents/matriculas/$(datos().matricula)).data.uid == uid));
+
+      // No se puede cambiar el rol, la fecha de alta ni la matrícula
+      allow update: if esYo(uid) && usuarioValido(datos())
+        && datos().rol == resource.data.rol
+        && datos().creadoEn == resource.data.creadoEn
+        && (resource.data.rol != 'EGRESADO' || datos().matricula == resource.data.matricula);
+
+      allow delete: if false;
+
+      // Experiencia laboral (CRUD del egresado)
+      match /experiencias/{expId} {
+        allow read: if autenticado();
+        allow create, update: if esYo(uid) && miRol() == 'EGRESADO'
+          && datos().keys().hasOnly(['puesto', 'empresa', 'fechaInicio', 'fechaFin', 'descripcion'])
+          && texto(datos().puesto, 2, 100) && texto(datos().empresa, 2, 100)
+          && texto(datos().fechaInicio, 10, 10)
+          && (datos().fechaFin == null || (texto(datos().fechaFin, 10, 10) && datos().fechaFin >= datos().fechaInicio))
+          && texto(datos().descripcion, 0, 1000);
+        allow delete: if esYo(uid);
+      }
+    }
+
+    // Matrículas reservadas: garantiza que cada matrícula tenga una sola cuenta
+    match /matriculas/{matricula} {
+      allow get: if autenticado();
+      allow create: if autenticado() && correoInstitucional()
+        && datos().keys().hasOnly(['uid']) && datos().uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---------- Conexiones entre egresados ----------
+    // El id del documento es "<uidMenor>_<uidMayor>", así solo existe una conexión por pareja.
+    function idPareja(id, a, b) {
+      return (a < b && id == a + '_' + b) || (b < a && id == b + '_' + a);
+    }
+
+    match /conexiones/{id} {
+      allow read: if autenticado();
+
+      allow create: if esYo(datos().solicitanteId) && miRol() == 'EGRESADO'
+        && datos().keys().hasOnly(['solicitanteId', 'receptorId', 'participantes', 'estado', 'creadoEn'])
+        && idPareja(id, datos().solicitanteId, datos().receptorId)
+        && datos().participantes.size() == 2
+        && datos().participantes.hasAll([datos().solicitanteId, datos().receptorId])
+        && datos().estado == 'PENDIENTE' && datos().creadoEn == request.time
+        && get(rutaUsuario(datos().receptorId)).data.rol == 'EGRESADO';
+
+      allow update: if
+        // El receptor acepta o rechaza
+        (esYo(resource.data.receptorId) && resource.data.estado == 'PENDIENTE'
+          && soloCambia(['estado']) && datos().estado in ['ACEPTADA', 'RECHAZADA'])
+        ||
+        // Tras un rechazo, cualquiera de los dos puede volver a solicitar
+        (autenticado() && resource.data.estado == 'RECHAZADA'
+          && request.auth.uid in resource.data.participantes
+          && soloCambia(['solicitanteId', 'receptorId', 'estado', 'creadoEn'])
+          && datos().solicitanteId == request.auth.uid
+          && datos().receptorId in resource.data.participantes
+          && datos().receptorId != request.auth.uid
+          && datos().estado == 'PENDIENTE' && datos().creadoEn == request.time);
+
+      allow delete: if autenticado() && request.auth.uid in resource.data.participantes;
+    }
+
+    // ---------- Vacantes ----------
+    function vacanteValida(d) {
+      return d.keys().hasOnly(['empresaId', 'empresaNombre', 'titulo', 'descripcion', 'modalidad', 'tipo',
+                               'ubicacion', 'carreraObjetivo', 'salarioMin', 'salarioMax', 'activa', 'creadoEn'])
+        && texto(d.titulo, 4, 120) && texto(d.descripcion, 20, 5000)
+        && d.modalidad in ['PRESENCIAL', 'REMOTO', 'HIBRIDO']
+        && d.tipo in ['TIEMPO_COMPLETO', 'MEDIO_TIEMPO', 'PRACTICAS']
+        && texto(d.ubicacion, 0, 100) && texto(d.carreraObjetivo, 0, 100)
+        && enteroOpcional(d.salarioMin) && enteroOpcional(d.salarioMax)
+        && (d.salarioMin == null || d.salarioMax == null || d.salarioMax >= d.salarioMin)
+        && d.activa is bool;
+    }
+
+    match /vacantes/{id} {
+      allow read: if autenticado();
+      allow create: if esYo(datos().empresaId) && miRol() == 'EMPRESA' && vacanteValida(datos())
+        && datos().activa == true && datos().creadoEn == request.time
+        && datos().empresaNombre == miUsuario().nombreEmpresa;
+      allow update: if esYo(resource.data.empresaId) && vacanteValida(datos())
+        && datos().empresaId == resource.data.empresaId
+        && datos().empresaNombre == resource.data.empresaNombre
+        && datos().creadoEn == resource.data.creadoEn;
+      allow delete: if esYo(resource.data.empresaId);
+    }
+
+    // ---------- Postulaciones ----------
+    // El id es "<vacanteId>_<uidEgresado>": una postulación por persona y vacante.
+    function postulacionValida(id, d) {
+      let v = get(/databases/$(database)/documents/vacantes/$(d.vacanteId)).data;
+      return d.keys().hasOnly(['vacanteId', 'empresaId', 'usuarioId', 'vacanteTitulo', 'empresaNombre',
+                               'candidato', 'mensaje', 'estado', 'creadoEn'])
+        && id == d.vacanteId + '_' + request.auth.uid
+        && v.activa == true && d.empresaId == v.empresaId
+        && d.vacanteTitulo == v.titulo && d.empresaNombre == v.empresaNombre
+        && d.candidato is map && texto(d.mensaje, 0, 1000)
+        && d.estado == 'ENVIADA' && d.creadoEn == request.time;
+    }
+
+    match /postulaciones/{id} {
+      // Solo la ve el candidato o la empresa dueña de la vacante
+      allow read: if autenticado() && (resource == null
+        || request.auth.uid == resource.data.usuarioId
+        || request.auth.uid == resource.data.empresaId);
+      allow create: if esYo(datos().usuarioId) && miRol() == 'EGRESADO' && postulacionValida(id, datos());
+      allow update: if esYo(resource.data.empresaId) && soloCambia(['estado'])
+        && datos().estado in ['ENVIADA', 'EN_REVISION', 'ACEPTADA', 'RECHAZADA'];
+      // El candidato puede retirar su postulación
+      allow delete: if esYo(resource.data.usuarioId);
+    }
+
+    // ---------- Publicaciones del feed ----------
+    match /publicaciones/{id} {
+      allow read: if autenticado();
+      allow create: if esYo(datos().autorId)
+        && datos().keys().hasOnly(['autorId', 'autor', 'contenido', 'creadoEn', 'editadoEn'])
+        && datos().autor is map && datos().autor.rol == miRol()
+        && texto(datos().contenido, 1, 3000)
+        && datos().creadoEn == request.time && datos().editadoEn == null;
+      allow update: if esYo(resource.data.autorId) && soloCambia(['contenido', 'editadoEn'])
+        && texto(datos().contenido, 1, 3000) && datos().editadoEn == request.time;
+      allow delete: if esYo(resource.data.autorId);
+
+      function autorDePublicacion() {
+        return get(/databases/$(database)/documents/publicaciones/$(id)).data.autorId;
+      }
+
+      match /likes/{uid} {
+        allow read: if autenticado();
+        allow create: if esYo(uid) && datos().keys().hasOnly(['creadoEn']) && datos().creadoEn == request.time
+          && exists(/databases/$(database)/documents/publicaciones/$(id));
+        // Lo borra quien lo dio, o el autor al eliminar su publicación
+        allow delete: if esYo(uid) || esYo(autorDePublicacion());
+      }
+
+      match /comentarios/{cid} {
+        allow read: if autenticado();
+        allow create: if esYo(datos().autorId)
+          && datos().keys().hasOnly(['autorId', 'autor', 'contenido', 'creadoEn'])
+          && datos().autor is map && texto(datos().contenido, 1, 1000) && datos().creadoEn == request.time
+          && exists(/databases/$(database)/documents/publicaciones/$(id));
+        allow update: if false;
+        allow delete: if esYo(resource.data.autorId) || esYo(autorDePublicacion());
+      }
+    }
+  }
+}

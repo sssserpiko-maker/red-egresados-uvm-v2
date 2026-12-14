@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dev-dist/
+.env
+.firebase/
+*.log
+.DS_Store
+# Proyecto Android generado por Capacitor: se versiona, pero no sus compilados
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+*.keystore
+*.jks
