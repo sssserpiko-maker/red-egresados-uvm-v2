@@ -1,6 +1,6 @@
 {
   "projects": {
-    "red-uvm": "red-egresados-uvm"
+    "default": "red-egresados-uvm"
   },
   "targets": {},
   "etags": {}

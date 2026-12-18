@@ -10,7 +10,9 @@
     "android:sync": "vite build && npx cap sync android",
     "android:open": "npx cap open android",
     "deploy:reglas": "firebase deploy --only firestore:rules",
-    "deploy:web": "vite build && firebase deploy --only hosting"
+    "deploy:web": "vite build && firebase deploy --only hosting",
+    "pruebas": "node scripts/pruebas-seguridad.mjs",
+    "demo": "node scripts/datos-demo.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.0.0",

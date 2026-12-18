@@ -23,7 +23,7 @@ service cloud.firestore {
 
     // CAMBIAR si el dominio institucional es otro (debe coincidir con VITE_DOMINIO_INSTITUCIONAL)
     function correoInstitucional() {
-           return request.auth.token.email.lower().matches('.*@my[.]uvm[.]edu[.]mx$');
+      return request.auth.token.email.lower().matches('.*@my[.]uvm[.]edu[.]mx$');
     }
 
     // ---------- Usuarios (perfil de egresado o de empresa) ----------

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Red Egresados UVM</string>
+    <string name="title_activity_main">Red Egresados UVM</string>
+    <string name="package_name">com.redegresadosuvm.app</string>
+    <string name="custom_url_scheme">com.redegresadosuvm.app</string>
+</resources>

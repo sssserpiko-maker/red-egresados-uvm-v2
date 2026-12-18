@@ -45,4 +45,4 @@ export const modeloGemini = getGenerativeModel(ai, {
   generationConfig: { responseMimeType: 'application/json', temperature: 0.7 },
 });
 
-export const DOMINIO_INSTITUCIONAL = (env.VITE_DOMINIO_INSTITUCIONAL || 'uvm.edu.mx').toLowerCase();
+export const DOMINIO_INSTITUCIONAL = (env.VITE_DOMINIO_INSTITUCIONAL || 'my.uvm.edu.mx').toLowerCase();
